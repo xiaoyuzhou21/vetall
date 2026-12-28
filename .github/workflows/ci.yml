@@ -19,8 +19,11 @@ jobs:
       - name: 冒烟（中文首屏 / doctor / 未安装退出码 2）
         shell: bash
         run: |
-          cargo run --quiet -- help | head -5
-          cargo run --quiet -- list --json
+          cargo build --locked
+          BIN=./target/debug/vetall
+          [ -f "$BIN.exe" ] && BIN="$BIN.exe"
+          "$BIN" help | head -5
+          "$BIN" list --json
           set +e
-          VETALL_BIN_DIR=/nonexistent PATH=/usr/bin:/bin HOME=/nonexistent cargo run --quiet -- unpack --json x.zip
+          VETALL_BIN_DIR=/nonexistent PATH=/nonexistent HOME=/nonexistent USERPROFILE=/nonexistent "$BIN" unpack check x.zip --json
           test $? -eq 2
