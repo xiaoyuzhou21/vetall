@@ -1,0 +1,37 @@
+# vetall（一检通）
+
+> *vet 体检工具族的统一入口：单二进制多子命令 + 单 MCP 服务器 + 单 Skill 包，零依赖，中文默认。
+> Unified entry for the *vet preflight family: one binary, one MCP server, one skill.
+
+## 安装 / Install
+
+- cargo: `cargo install vetall`
+- macOS/Linux: `curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetall/main/install.sh | sh`
+- Windows: `irm https://raw.githubusercontent.com/xiaoyuzhou21/vetall/main/install.ps1 | iex`
+- 然后补齐子工具：`vetall install`，确认：`vetall doctor`
+
+让你的 AI 安装：从 github.com/xiaoyuzhou21/vetall 安装 vetall，运行 vetall install 补齐子工具、vetall doctor 确认就绪，并把 vetall mcp 配进 MCP 客户端。
+
+## 子命令 / Subcommands（参数与退出码原样透传：0 通过 / 1 有发现 / 2 没跑成）
+
+- `vetall unpack` ★主推 unpackvet：解压 ZIP/TAR 前体检（穿越/炸弹/RTLO/GBK）
+- `vetall send` sendvet：发送 docx/xlsx/pptx 前查隐藏内容
+- `vetall svg` svgvet：AI 生成 SVG 入库前安全+质量体检
+- `vetall moji` mojivet：中文 CSV 进 Excel 前乱码/长数字/公式注入
+- `vetall allow` allowvet：agent 权限放行规则审计
+- `vetall ingest` ingestvet：文件喂 agent 前确定性打包+回执
+- `vetall receipt` receiptvet：确定性回执账本+来源授权
+- `vetall probe` probevet：有界探针执行
+- `vetall ctx` ctxscrub：跨框架上下文治理
+- `vetall course` coursevet：航向体检 Skill
+- 入口：`vetall list [--json]` / `vetall doctor [--json]` / `vetall install` / `vetall mcp` / `vetall skill install`
+
+## MCP
+
+`{ "mcpServers": { "vetall": { "command": "vetall", "args": ["mcp"] } } }`
+工具：vetall_list、vetall_doctor、vet_<id>（参数 {"args":[...]} 原样转发）。
+
+## 诚实标注
+
+vetall 是分发器，不内嵌检查逻辑，调用已安装的 *vet 二进制；未装时退出码 2 明确报错。
+pipefit 独立，不并入。unpackvet 主推且可独立使用。英文：`vetall --lang en help`。

@@ -1,0 +1,116 @@
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn vetall() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_vetall"));
+    // 指向空目录，保证子工具“未安装”路径可测、不受本机环境影响
+    c.env("VETALL_BIN_DIR", "/nonexistent-vetall-test");
+    c.env("PATH", "/nonexistent-vetall-test");
+    c.env("HOME", "/nonexistent-vetall-test");
+    c
+}
+
+#[test]
+fn help_is_chinese_by_default_and_english_on_switch() {
+    let out = vetall().arg("help").output().unwrap();
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("一检通") && s.contains("unpack") && s.contains("pipefit 独立"));
+    let out = vetall().args(["--lang", "en", "help"]).output().unwrap();
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("unified entry"));
+}
+
+#[test]
+fn missing_subtool_exits_2_with_install_hint() {
+    let out = vetall()
+        .args(["unpack", "--json", "x.zip"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let s = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        s.contains("未安装") && s.contains("cargo install unpackvet"),
+        "{s}"
+    );
+}
+
+#[test]
+fn list_json_shape() {
+    let out = vetall().args(["list", "--json"]).output().unwrap();
+    assert!(out.status.success());
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        s.contains("\"tool\":\"vetall\"")
+            && s.contains("\"id\":\"unpack\"")
+            && s.contains("\"featured\":true")
+    );
+    assert!(!s.contains("pipefit"));
+}
+
+#[test]
+fn install_print_is_dry_run() {
+    let out = vetall()
+        .args(["install", "--print", "unpack"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("cargo install unpackvet"));
+}
+
+#[test]
+fn forwards_args_and_exit_code_to_installed_tool() {
+    // 造一个假的 unpackvet，验证转发与退出码透传
+    let dir = std::env::temp_dir().join(format!("vetall-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        let fake = dir.join("unpackvet");
+        std::fs::write(&fake, "#!/bin/sh\necho \"fake-unpackvet:$*\"\nexit 1\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_vetall"))
+            .env("VETALL_BIN_DIR", &dir)
+            .args(["unpack", "--json", "a.zip"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("fake-unpackvet:--json a.zip"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_initialize_list_and_missing_call() {
+    let mut child = vetall()
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+        )
+        .unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#).unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"vet_unpack","arguments":{{"args":["--json","x.zip"]}}}}}}"#).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("\"name\":\"vetall\""), "{s}");
+    assert!(
+        s.contains("vet_unpack") && s.contains("vetall_doctor"),
+        "{s}"
+    );
+    assert!(
+        s.contains("未安装") && s.contains("\"isError\":true"),
+        "{s}"
+    );
+}

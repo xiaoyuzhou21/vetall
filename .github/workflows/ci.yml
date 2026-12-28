@@ -1,0 +1,26 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    name: 测试（${{ matrix.os }}）
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test
+        run: cargo test --locked
+      - name: 冒烟（中文首屏 / doctor / 未安装退出码 2）
+        shell: bash
+        run: |
+          cargo run --quiet -- help | head -5
+          cargo run --quiet -- list --json
+          set +e
+          VETALL_BIN_DIR=/nonexistent PATH=/usr/bin:/bin HOME=/nonexistent cargo run --quiet -- unpack --json x.zip
+          test $? -eq 2

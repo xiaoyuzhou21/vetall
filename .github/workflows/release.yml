@@ -1,0 +1,124 @@
+name: Release 发布
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    name: 构建 ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-13
+            target: x86_64-apple-darwin
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: 测试
+        run: cargo test --locked
+      - name: 构建
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: 打包（tar.gz / zip + deb / dmg）
+        shell: bash
+        run: |
+          set -eu
+          VERSION="${GITHUB_REF_NAME}"
+          mkdir -p dist staging
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            cp "target/${{ matrix.target }}/release/vetall.exe" staging/
+            cp README.md README.en.md LICENSE staging/
+            (cd staging && 7z a "../dist/vetall-${VERSION}-${{ matrix.target }}.zip" . >/dev/null)
+          else
+            cp "target/${{ matrix.target }}/release/vetall" staging/
+            cp README.md README.en.md LICENSE staging/
+            tar -czf "dist/vetall-${VERSION}-${{ matrix.target }}.tar.gz" -C staging .
+          fi
+          # Debian 包（仅 Linux x64）
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-gnu" ]; then
+            V="${VERSION#v}"
+            mkdir -p deb/DEBIAN deb/usr/bin deb/usr/share/doc/vetall
+            cp staging/vetall deb/usr/bin/vetall
+            cp README.md deb/usr/share/doc/vetall/
+            cat > deb/DEBIAN/control <<EOF
+          Package: vetall
+          Version: ${V}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: xiaoyuzhou21 <220328176+xiaoyuzhou21@users.noreply.github.com>
+          Description: 一检通 vetall — *vet 体检工具族统一入口（单二进制+MCP+Skill）
+          EOF
+            dpkg-deb --build deb "dist/vetall_${V}_amd64.deb"
+          fi
+          # macOS dmg（拖拽安装）
+          if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
+            mkdir -p dmgroot
+            cp staging/vetall README.md LICENSE dmgroot/
+            hdiutil create -volname "vetall" -srcfolder dmgroot -ov -format UDZO \
+              "dist/vetall-${VERSION}-apple-darwin.dmg"
+          fi
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+  publish:
+    name: 发布 Release（含 SHA256SUMS 与中文下载说明）
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 生成 SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum vetall-* vetall_* 2>/dev/null | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cp ../install.sh ../install.ps1 .
+      - name: 创建 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          cat > notes.md <<EOF
+          ## vetall（一检通）${VERSION} — *vet 体检工具族统一入口
+
+          单二进制多子命令 + 单 MCP 服务器 + 单 Skill，零依赖，中文默认。
+          unpackvet ★主推；pipefit 独立不并入。
+
+          ### 下载哪个？
+
+          | 文件 | 适合谁 | 怎么装 |
+          |---|---|---|
+          | \`vetall-${VERSION}-x86_64-unknown-linux-gnu.tar.gz\` | Linux x64 | 解压后把 vetall 放进 PATH |
+          | \`vetall-${VERSION}-aarch64-unknown-linux-gnu.tar.gz\` | Linux ARM64 | 同上 |
+          | \`vetall-${VERSION}-x86_64-apple-darwin.tar.gz\` | macOS Intel | 同上 |
+          | \`vetall-${VERSION}-aarch64-apple-darwin.tar.gz\` | macOS Apple 芯片 | 同上 |
+          | \`vetall-${VERSION}-apple-darwin.dmg\` | macOS 拖拽安装 | 打开后把 vetall 拖到 PATH 目录 |
+          | \`vetall-${VERSION}-x86_64-pc-windows-msvc.zip\` | Windows x64 | 解压后把 vetall.exe 放进 PATH |
+          | \`vetall_*_amd64.deb\` | Debian/Ubuntu | \`sudo dpkg -i vetall_*_amd64.deb\` |
+          | \`install.sh\` / \`install.ps1\` | 一键安装 | 直接运行，自动下载+校验 SHA256+安装 |
+          | \`SHA256SUMS.txt\` | 校验 | 对照哈希确认下载完整 |
+
+          Windows 暂无 setup.exe（CI 无可靠 NSIS/Inno 工具链，诚实说明，见 README）。
+          也可以 \`cargo install vetall\`。装完运行 \`vetall install\` 补齐子工具、\`vetall doctor\` 确认。
+
+          让你的 AI 安装：从 github.com/xiaoyuzhou21/vetall 安装 vetall，运行 vetall install 与 vetall doctor，并把 vetall mcp 配进 MCP 客户端。
+          EOF
+          gh release create "$VERSION" dist/* --title "vetall（一检通）${VERSION}" --notes-file notes.md

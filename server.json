@@ -1,0 +1,17 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.xiaoyuzhou21/vetall",
+  "title": "vetall（一检通）",
+  "description": "*vet 体检工具族统一入口：单 MCP 服务器聚合 unpackvet/sendvet/svgvet/mojivet/allowvet/ingestvet/receiptvet/probevet/ctxscrub/coursevet。Unified MCP entry for the *vet preflight family.",
+  "version": "0.1.0",
+  "repository": { "url": "https://github.com/xiaoyuzhou21/vetall", "source": "github" },
+  "packages": [
+    {
+      "registryType": "cargo",
+      "identifier": "vetall",
+      "version": "0.1.0",
+      "transport": { "type": "stdio" },
+      "packageArguments": [ { "type": "positional", "value": "mcp" } ]
+    }
+  ]
+}
