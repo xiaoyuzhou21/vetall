@@ -81,31 +81,50 @@ fn detect_lang(args: &[String]) -> (Lang, Vec<String>) {
         "en" | "EN" | "english" => Lang::En,
         _ => Lang::Zh,
     };
-    let mut rest = Vec::new();
+    // 只消费子命令之前的语言开关；转发给子工具的参数必须原样保留，
+    // 子工具自己的 --lang（如 unpackvet/sendvet/mojivet）不能被入口吞掉。
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--lang" if i + 1 < args.len() => {
-                if args[i + 1].starts_with("en") {
-                    lang = Lang::En;
-                } else {
-                    lang = Lang::Zh;
-                }
+                lang = if args[i + 1].starts_with("en") { Lang::En } else { Lang::Zh };
                 i += 2;
             }
-            "--en" => {
-                lang = Lang::En;
+            a if a.starts_with("--lang=") => {
+                lang = if a["--lang=".len()..].starts_with("en") { Lang::En } else { Lang::Zh };
                 i += 1;
             }
-            "--zh" => {
-                lang = Lang::Zh;
-                i += 1;
-            }
-            a => {
-                rest.push(a.to_string());
-                i += 1;
+            "--en" => { lang = Lang::En; i += 1; }
+            "--zh" => { lang = Lang::Zh; i += 1; }
+            _ => break,
+        }
+    }
+    let mut rest: Vec<String> = args[i..].to_vec();
+    // 入口子命令（非转发）仍允许把语言开关写在子命令之后，如 vetall doctor --lang en
+    let entry = matches!(
+        rest.first().map(|s| s.as_str()),
+        None | Some("help" | "--help" | "-h" | "version" | "--version" | "-V"
+            | "list" | "doctor" | "install" | "mcp" | "skill")
+    );
+    if entry && rest.len() > 1 {
+        let mut kept = vec![rest[0].clone()];
+        let mut j = 1;
+        while j < rest.len() {
+            match rest[j].as_str() {
+                "--lang" if j + 1 < rest.len() => {
+                    lang = if rest[j + 1].starts_with("en") { Lang::En } else { Lang::Zh };
+                    j += 2;
+                }
+                a if a.starts_with("--lang=") => {
+                    lang = if a["--lang=".len()..].starts_with("en") { Lang::En } else { Lang::Zh };
+                    j += 1;
+                }
+                "--en" => { lang = Lang::En; j += 1; }
+                "--zh" => { lang = Lang::Zh; j += 1; }
+                a => { kept.push(a.to_string()); j += 1; }
             }
         }
+        rest = kept;
     }
     (lang, rest)
 }
@@ -160,16 +179,26 @@ fn run_capture(
         .ok()?;
     let mut so = child.stdout.take()?;
     let mut se = child.stderr.take()?;
-    let t_out = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b);
-        b
-    });
-    let t_err = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b);
-        b
-    });
+    // 有界读取：只保留前 128KB，其余继续排空丢弃，避免子工具大输出
+    // 把内存吃满或因管道写满而死锁到超时。
+    fn drain<R: Read>(mut r: R) -> Vec<u8> {
+        let mut kept = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            match r.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if kept.len() < 131072 {
+                        let take = n.min(131072 - kept.len());
+                        kept.extend_from_slice(&buf[..take]);
+                    }
+                }
+            }
+        }
+        kept
+    }
+    let t_out = std::thread::spawn(move || drain(so));
+    let t_err = std::thread::spawn(move || drain(se));
     let deadline = std::time::Instant::now() + timeout;
     let code = loop {
         match child.try_wait() {
@@ -188,7 +217,12 @@ fn run_capture(
     let cap = |b: Vec<u8>| {
         let s = String::from_utf8_lossy(&b).into_owned();
         if s.len() > 65536 {
-            format!("{}…[截断 truncated]", &s[..65536])
+            // 按字符边界回退截断：直接切字节会在中文多字节中间 panic
+            let mut end = 65536;
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}…[截断 truncated]", &s[..end])
         } else {
             s
         }
@@ -770,22 +804,32 @@ fn mcp_call(name: &str, arguments: Option<&Json>) -> (String, bool) {
     let Some(t) = find_tool(id) else {
         return (format!("未知子工具 unknown sub-tool: {id}"), true);
     };
-    let args: Vec<String> = arguments
-        .and_then(|a| a.get("args"))
-        .and_then(|a| {
-            if let Json::Arr(items) = a {
-                Some(items)
-            } else {
-                None
+    // args 形状不对就明确报错，绝不静默丢参数后假装按原样转发过
+    let args: Vec<String> = match arguments.and_then(|a| a.get("args")) {
+        None => Vec::new(),
+        Some(Json::Arr(items)) => {
+            let mut v = Vec::with_capacity(items.len());
+            for it in items {
+                match it.as_str() {
+                    Some(s) => v.push(s.to_string()),
+                    None => {
+                        return (
+                            "参数错误：args 必须是字符串数组 / args must be an array of strings"
+                                .to_string(),
+                            true,
+                        )
+                    }
+                }
             }
-        })
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
+            v
+        }
+        Some(_) => {
+            return (
+                "参数错误：args 必须是字符串数组 / args must be an array of strings".to_string(),
+                true,
+            )
+        }
+    };
     match locate(t.bin) {
         None => (
             format!(
@@ -892,6 +936,15 @@ fn cmd_mcp() -> i32 {
 }
 
 fn main() {
+    // 管道下游提前关闭（如 vetall doctor | head）时按 Unix 惯例静默退出，
+    // 而不是 println! 的 broken pipe panic。零依赖：直接调 libc signal。
+    #[cfg(unix)]
+    unsafe {
+        extern "C" {
+            fn signal(signum: i32, handler: usize) -> usize;
+        }
+        signal(13, 0); // SIGPIPE -> SIG_DFL
+    }
     let raw: Vec<String> = env::args().skip(1).collect();
     let (lang, args) = detect_lang(&raw);
     let code = match args.first().map(|s| s.as_str()) {
@@ -965,6 +1018,32 @@ mod tests {
         assert!(l == Lang::En && rest == vec!["list".to_string()]);
         let (l, _) = detect_lang(&["list".into()]);
         assert!(l == Lang::Zh);
+    }
+
+    #[test]
+    fn lang_flags_after_tool_subcommand_are_forwarded_untouched() {
+        // 子工具自己的 --lang 不能被入口吞掉
+        let (l, rest) = detect_lang(&[
+            "unpack".into(), "check".into(), "x.zip".into(),
+            "--lang".into(), "en".into(),
+        ]);
+        assert!(l == Lang::Zh);
+        assert_eq!(rest, vec!["unpack", "check", "x.zip", "--lang", "en"]);
+        // 入口子命令后仍可切语言；--lang=en 形式也认
+        let (l, rest) = detect_lang(&["doctor".into(), "--lang=en".into(), "--json".into()]);
+        assert!(l == Lang::En && rest == vec!["doctor", "--json"]);
+        let (l, rest) = detect_lang(&["--lang=en".into(), "list".into()]);
+        assert!(l == Lang::En && rest == vec!["list"]);
+    }
+
+    #[test]
+    fn mcp_bad_args_shape_is_error_not_silent_drop() {
+        let bad = parse_json(r#"{"args":["check",42]}"#).unwrap();
+        let (text, is_error) = mcp_call("vet_unpack", Some(&bad));
+        assert!(is_error && text.contains("args"));
+        let bad2 = parse_json(r#"{"args":"check x.zip"}"#).unwrap();
+        let (_, is_error) = mcp_call("vet_unpack", Some(&bad2));
+        assert!(is_error);
     }
 
     #[test]

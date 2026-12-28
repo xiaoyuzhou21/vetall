@@ -70,11 +70,11 @@ fn forwards_args_and_exit_code_to_installed_tool() {
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_vetall"))
             .env("VETALL_BIN_DIR", &dir)
-            .args(["unpack", "--json", "a.zip"])
+            .args(["unpack", "check", "a.zip", "--json", "--lang", "en"])
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&out.stdout).contains("fake-unpackvet:--json a.zip"));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("fake-unpackvet:check a.zip --json --lang en"));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -113,4 +113,34 @@ fn mcp_initialize_list_and_missing_call() {
         s.contains("未安装") && s.contains("\"isError\":true"),
         "{s}"
     );
+}
+
+#[test]
+fn mcp_large_chinese_output_truncates_without_crashing() {
+    // 子工具输出 >64KB 中文时截断必须按字符边界，不能 panic 把 MCP 服务器带崩
+    let dir = std::env::temp_dir().join(format!("vetall-test-big-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        let fake = dir.join("unpackvet");
+        std::fs::write(&fake, "#!/bin/sh\ni=0; while [ $i -lt 30000 ]; do printf '中文体检'; i=$((i+1)); done; echo; exit 0\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_vetall"))
+            .env("VETALL_BIN_DIR", &dir)
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let stdin = child.stdin.as_mut().unwrap();
+            writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"vet_unpack","arguments":{{"args":["check","x.zip"]}}}}}}"#).unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let s = String::from_utf8_lossy(&out.stdout);
+        assert!(s.contains("exit_code=0") && s.contains("截断"), "len={}", s.len());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
