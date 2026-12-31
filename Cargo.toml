@@ -1,6 +1,6 @@
 [package]
 name = "vetall"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.70"
 description = "一检通 vetall：*vet 体检工具族的统一入口——单二进制多子命令 + 单 MCP 服务器 + 单 Skill，中文默认。Unified entry for the *vet preflight family: one binary, one MCP server, one skill."

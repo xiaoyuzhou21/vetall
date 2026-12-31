@@ -144,3 +144,59 @@ fn mcp_large_chinese_output_truncates_without_crashing() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn non_executable_subtool_file_is_not_installed() {
+    // 同名文件存在但不可执行：doctor 不能报已安装，转发应走未安装路径（退出码 2 + 安装提示）
+    let dir = std::env::temp_dir().join(format!("vetall-test-noexec-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        let fake = dir.join("unpackvet");
+        std::fs::write(&fake, "not a program\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_vetall"))
+            .env("VETALL_BIN_DIR", &dir)
+            .env("PATH", "/nonexistent-vetall-test")
+            .env("HOME", "/nonexistent-vetall-test")
+            .args(["doctor", "--json"])
+            .output()
+            .unwrap();
+        let s = String::from_utf8_lossy(&out.stdout);
+        assert!(s.contains("\"id\":\"unpack\",\"bin\":\"unpackvet\",\"featured\":true,\"installed\":false"), "{s}");
+        let out = Command::new(env!("CARGO_BIN_EXE_vetall"))
+            .env("VETALL_BIN_DIR", &dir)
+            .env("PATH", "/nonexistent-vetall-test")
+            .env("HOME", "/nonexistent-vetall-test")
+            .args(["unpack", "check", "x.zip"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("未安装"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_deep_nesting_does_not_crash_server() {
+    let mut child = vetall()
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        let deep = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}{}}}",
+            "[".repeat(100_000),
+            "]".repeat(100_000)
+        );
+        writeln!(stdin, "{deep}").unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"ping"}}"#).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "status={:?}", out.status);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"id\":2"));
+}

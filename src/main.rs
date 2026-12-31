@@ -147,11 +147,35 @@ fn locate(bin: &str) -> Option<PathBuf> {
     }
     for d in dirs {
         let p = d.join(&exe);
-        if p.is_file() {
+        if is_executable(&p) {
             return Some(p);
         }
     }
     None
+}
+
+/// 文件存在不等于能跑：不可执行的同名文件（如下载残留、权限丢失）
+/// 不能让 doctor 报“已安装”、install 跳过补装，转发时才 Permission denied。
+fn is_executable(p: &std::path::Path) -> bool {
+    if !p.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) {
+            extern "C" {
+                fn access(path: *const std::ffi::c_char, mode: i32) -> i32;
+            }
+            // X_OK = 1：按当前用户实际权限判断，而非只看任意执行位
+            return unsafe { access(c.as_ptr(), 1) } == 0;
+        }
+        false
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 fn tool_version(path: &PathBuf) -> Option<String> {
@@ -604,6 +628,7 @@ impl Json {
 struct Parser<'a> {
     b: &'a [u8],
     i: usize,
+    depth: usize,
 }
 impl<'a> Parser<'a> {
     fn ws(&mut self) {
@@ -612,6 +637,20 @@ impl<'a> Parser<'a> {
         }
     }
     fn parse(&mut self) -> Option<Json> {
+        self.ws();
+        // 限深：恶意/损坏的深层嵌套 JSON 不能把 MCP 服务器栈溢出打崩
+        if matches!(self.b.get(self.i), Some(b'{') | Some(b'[')) {
+            if self.depth >= 128 {
+                return None;
+            }
+            self.depth += 1;
+            let v = self.parse_value();
+            self.depth -= 1;
+            return v;
+        }
+        self.parse_value()
+    }
+    fn parse_value(&mut self) -> Option<Json> {
         self.ws();
         match *self.b.get(self.i)? {
             b'{' => {
@@ -747,6 +786,7 @@ fn parse_json(s: &str) -> Option<Json> {
     Parser {
         b: s.as_bytes(),
         i: 0,
+        depth: 0,
     }
     .parse()
 }
@@ -1044,6 +1084,14 @@ mod tests {
         let bad2 = parse_json(r#"{"args":"check x.zip"}"#).unwrap();
         let (_, is_error) = mcp_call("vet_unpack", Some(&bad2));
         assert!(is_error);
+    }
+
+    #[test]
+    fn json_deep_nesting_rejected_not_stack_overflow() {
+        let deep = "[".repeat(100_000) + &"]".repeat(100_000);
+        assert!(parse_json(&deep).is_none());
+        let ok = "[".repeat(64) + "1" + &"]".repeat(64);
+        assert!(parse_json(&ok).is_some());
     }
 
     #[test]
